@@ -10,7 +10,7 @@ import { solveCube } from './solver.mjs';
 
 const INPUT = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const WORK_PER_CUBE = 5_000_000; // search nodes per cube
+const WORK_PER_CUBE = 7_000_000; // search nodes per cube
 
 const solves = (state: any, moves: number[]) => {
   let s = state;

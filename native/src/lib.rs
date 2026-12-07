@@ -13,7 +13,7 @@ const N_PERM8: usize = 40320;
 const N_PERM4: usize = 24;
 const EXACT_DEPTH: u32 = 8;
 const UNKNOWN: u32 = 15;
-const LCP_DEPTH: usize = 8;
+const LCP_DEPTH: usize = 2;
 const H_MOVES: [usize; 10] = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
 
 #[derive(Clone, Copy)]
@@ -22,6 +22,14 @@ struct Mv {
     co: [u8; 8],
     ep: [u8; 12],
     eo: [u8; 12],
+}
+
+/// Unchecked read for the search's hot paths: every index there is a coordinate (or a coordinate times a row
+/// length plus a column) inside its table by construction, so the bounds checks are dead weight.
+macro_rules! at {
+    ($v:expr, $i:expr) => {
+        unsafe { *$v.get_unchecked($i) }
+    };
 }
 
 struct Tables {
@@ -490,33 +498,33 @@ struct Search<'a> {
 impl<'a> Search<'a> {
     #[inline(always)]
     fn exact_index(t: &Tables, tw: usize, fl: usize, sl: usize) -> usize {
-        let v = t.x_cs[fl * N_SLICE + sl];
-        (v >> 4) as usize * N_TWIST + t.x_st[(v & 15) as usize * N_TWIST + tw] as usize
+        let v = at!(t.x_cs, fl * N_SLICE + sl);
+        (v >> 4) as usize * N_TWIST + at!(t.x_st, (v & 15) as usize * N_TWIST + tw) as usize
     }
 
     #[inline(always)]
     fn exact(&self, tw: usize, fl: usize, sl: usize) -> u32 {
         let j = Self::exact_index(self.t, tw, fl, sl);
-        ((self.t.x_nib[j >> 1] >> ((j & 1) << 2)) & 15) as u32
+        ((at!(self.t.x_nib, j >> 1) >> ((j & 1) << 2)) & 15) as u32
     }
 
     /// The moves allowed out of a phase-1 node by the three projection tables (each reads one cache line).
     #[inline(always)]
     fn node_mask(t: &Tables, tw: usize, fl: usize, sl: usize, rem: usize, last: usize) -> u32 {
-        let mut mask = t.allow1[last] as i32;
+        let mut mask = at!(t.allow1, last) as i32;
         let its = 2 * (sl * N_TWIST + tw);
         let ifs = 2 * (sl * N_FLIP + fl);
         let itf = 2 * (fl * N_TWIST + tw);
         let r = rem as i32;
-        let w = t.m_ts[its];
+        let w = at!(t.m_ts, its);
         let h = w >> 18;
-        if h == r { mask &= w & 0x3ffff; } else if h == r - 1 { mask &= t.m_ts[its + 1]; }
-        let w = t.m_fs[ifs];
+        if h == r { mask &= w & 0x3ffff; } else if h == r - 1 { mask &= at!(t.m_ts, its + 1); }
+        let w = at!(t.m_fs, ifs);
         let h = w >> 18;
-        if h == r { mask &= w & 0x3ffff; } else if h == r - 1 { mask &= t.m_fs[ifs + 1]; }
-        let w = t.m_tf[itf];
+        if h == r { mask &= w & 0x3ffff; } else if h == r - 1 { mask &= at!(t.m_fs, ifs + 1); }
+        let w = at!(t.m_tf, itf);
         let h = w >> 18;
-        if h == r { mask &= w & 0x3ffff; } else if h == r - 1 { mask &= t.m_tf[itf + 1]; }
+        if h == r { mask &= w & 0x3ffff; } else if h == r - 1 { mask &= at!(t.m_tf, itf + 1); }
         mask as u32
     }
 
@@ -532,13 +540,13 @@ impl<'a> Search<'a> {
         let n = t.allow2_len[last];
         for i in 0..n {
             let j = t.allow2[last][i] as usize;
-            let nc = t.cp_move[c * 10 + j] as usize;
-            let ns = t.sp_move[s * 10 + j] as usize;
-            if t.p_cpsp[ns * N_PERM8 + nc] as usize >= rem {
+            let nc = at!(t.cp_move, c * 10 + j) as usize;
+            let ns = at!(t.sp_move, s * 10 + j) as usize;
+            if at!(t.p_cpsp, ns * N_PERM8 + nc) as usize >= rem {
                 continue;
             }
-            let ne = t.ep_move[e * 10 + j] as usize;
-            if t.p_epsp[ns * N_PERM8 + ne] as usize >= rem {
+            let ne = at!(t.ep_move, e * 10 + j) as usize;
+            if at!(t.p_epsp, ns * N_PERM8 + ne) as usize >= rem {
                 continue;
             }
             self.sol2[d] = H_MOVES[j] as u8;
@@ -567,7 +575,7 @@ impl<'a> Search<'a> {
         }
         let e = rank(&ep[0..8]);
         let s = rank(&[ep[8] - 8, ep[9] - 8, ep[10] - 8, ep[11] - 8]);
-        let hh = core::cmp::max(t.p_cpsp[s * N_PERM8 + c], t.p_epsp[s * N_PERM8 + e]) as usize;
+        let hh = core::cmp::max(at!(t.p_cpsp, s * N_PERM8 + c), at!(t.p_epsp, s * N_PERM8 + e)) as usize;
         if hh > k {
             return;
         }
@@ -606,9 +614,9 @@ impl<'a> Search<'a> {
             while mask != 0 {
                 let m = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
-                if t.twist_move[tb + m] == 0 && t.flip_move[fb + m] == 0 && t.slice_move[sb + m] == 0 {
-                    let c = t.cp18[cpc * 18 + m] as usize;
-                    if self.bound >= self.d1 && (t.p_cponly[c] as usize) <= self.bound - self.d1 {
+                if at!(t.twist_move, tb + m) == 0 && at!(t.flip_move, fb + m) == 0 && at!(t.slice_move, sb + m) == 0 {
+                    let c = at!(t.cp18, cpc * 18 + m) as usize;
+                    if self.bound >= self.d1 && (at!(t.p_cponly, c) as usize) <= self.bound - self.d1 {
                         self.path[d] = m as u8;
                         self.leaf(m / 3, c);
                     }
@@ -617,70 +625,79 @@ impl<'a> Search<'a> {
             return;
         }
         let r1 = rem - 1;
-        // Gather the children first: their table reads are independent, so the processor overlaps the cache misses.
-        let mut cm = [0u8; 18];
-        let mut ct = [0u16; 18];
-        let mut cf = [0u16; 18];
-        let mut cs = [0u16; 18];
-        let mut cc = [0u16; 18];
+        // Gather the children first, each packed in one word (move 5 bits, twist 12, flip 11, slice 9, corner
+        // permutation 16): their table reads are independent, so the processor overlaps the cache misses.
+        let mut kids = core::mem::MaybeUninit::<[u64; 18]>::uninit();
+        let kids = unsafe { &mut *kids.as_mut_ptr() };
         let mut n = 0usize;
-        let lcp_ok = r1 < LCP_DEPTH;
-        let lcp_row = if lcp_ok { &t.lcp[r1 * N_PERM8..r1 * N_PERM8 + N_PERM8] } else { &t.lcp[0..0] };
+        let lcp_ok = r1 < LCP_DEPTH; // further out the corner look-ahead never prunes; it only costs reads
+        let lcp_base = r1 * N_PERM8;
         let room = self.bound - self.d1;
         while mask != 0 {
             let m = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            let ncp = t.cp18[cpc * 18 + m];
-            if lcp_ok && (lcp_row[ncp as usize] as usize) > room {
+            let ncp = at!(t.cp18, cpc * 18 + m) as u64;
+            if lcp_ok && (at!(t.lcp, lcp_base + ncp as usize) as usize) > room {
                 continue;
             }
-            cm[n] = m as u8;
-            ct[n] = t.twist_move[tb + m];
-            cf[n] = t.flip_move[fb + m];
-            cs[n] = t.slice_move[sb + m];
-            cc[n] = ncp;
+            let (nt, nf, ns) = (at!(t.twist_move, tb + m) as u64, at!(t.flip_move, fb + m) as u64, at!(t.slice_move, sb + m) as u64);
+            unsafe { *kids.get_unchecked_mut(n) = m as u64 | (nt << 5) | (nf << 17) | (ns << 28) | (ncp << 37); }
             n += 1;
         }
-        let mut cub = [UNKNOWN; 18];
-        if ub != UNKNOWN && ub + 1 <= r1 as u32 {
-            for i in 0..n {
-                cub[i] = ub + 1;
-            }
-        } else if (r1 as u32) <= EXACT_DEPTH {
-            for i in 0..n {
-                let j = Self::exact_index(t, ct[i] as usize, cf[i] as usize, cs[i] as usize);
-                cub[i] = ((t.x_nib[j >> 1] >> ((j & 1) << 2)) & 15) as u32;
-            }
-            let mut k = 0usize;
-            for i in 0..n {
-                if (cub[i] as usize) <= r1 {
-                    cm[k] = cm[i]; ct[k] = ct[i]; cf[k] = cf[i]; cs[k] = cs[i]; cc[k] = cc[i]; cub[k] = cub[i];
-                    k += 1;
+        let mut dist = [ub + 1; 18];
+        if !(ub != UNKNOWN && ub + 1 <= r1 as u32) {
+            if (r1 as u32) <= EXACT_DEPTH {
+                for i in 0..n {
+                    let w = unsafe { *kids.get_unchecked(i) };
+                    let j = Self::exact_index(t, ((w >> 5) & 0xfff) as usize, ((w >> 17) & 0x7ff) as usize, ((w >> 28) & 0x1ff) as usize);
+                    unsafe { *dist.get_unchecked_mut(i) = ((at!(t.x_nib, j >> 1) >> ((j & 1) << 2)) & 15) as u32; }
+                }
+                let mut k = 0usize;
+                for i in 0..n {
+                    let di = unsafe { *dist.get_unchecked(i) };
+                    if (di as usize) <= r1 {
+                        unsafe {
+                            *kids.get_unchecked_mut(k) = *kids.get_unchecked(i);
+                            *dist.get_unchecked_mut(k) = di;
+                        }
+                        k += 1;
+                    }
+                }
+                n = k;
+            } else {
+                for i in 0..n {
+                    unsafe { *dist.get_unchecked_mut(i) = UNKNOWN; }
                 }
             }
-            n = k;
         }
-        let mut msk = [0u32; 18];
+        let mut msk = core::mem::MaybeUninit::<[u32; 18]>::uninit();
+        let msk = unsafe { &mut *msk.as_mut_ptr() };
         for i in 0..n {
-            // a slack child (its bound at least two under its remaining moves) needs no projection masks either
-            msk[i] = if cub[i] != UNKNOWN && cub[i] + 2 <= r1 as u32 {
-                t.allow1[cm[i] as usize / 3]
+            let w = unsafe { *kids.get_unchecked(i) };
+            let di = unsafe { *dist.get_unchecked(i) };
+            let face = (w & 31) as usize / 3;
+            // a slack child (its bound at least two under its remaining moves) needs no projection masks
+            let mk = if di != UNKNOWN && di + 2 <= r1 as u32 {
+                at!(t.allow1, face)
             } else {
-                Self::node_mask(t, ct[i] as usize, cf[i] as usize, cs[i] as usize, r1, cm[i] as usize / 3)
+                Self::node_mask(t, ((w >> 5) & 0xfff) as usize, ((w >> 17) & 0x7ff) as usize, ((w >> 28) & 0x1ff) as usize, r1, face)
             };
+            unsafe { *msk.get_unchecked_mut(i) = mk; }
         }
         for i in 0..n {
-            let m = cm[i] as usize;
-            self.path[d] = m as u8;
-            self.dfs1(ct[i] as usize, cf[i] as usize, cs[i] as usize, cc[i] as usize, r1, msk[i], cub[i], d + 1);
+            let w = unsafe { *kids.get_unchecked(i) };
+            unsafe { *self.path.get_unchecked_mut(d) = (w & 31) as u8; }
+            let mk = unsafe { *msk.get_unchecked(i) };
+            let di = unsafe { *dist.get_unchecked(i) };
+            self.dfs1(((w >> 5) & 0xfff) as usize, ((w >> 17) & 0x7ff) as usize, ((w >> 28) & 0x1ff) as usize, (w >> 37) as usize, r1, mk, di, d + 1);
         }
     }
 
     fn lower_bound(&self, v: &Variant) -> usize {
         let t = self.t;
-        let a = t.p_ts[v.slice * N_TWIST + v.twist];
-        let b = t.p_fs[v.slice * N_FLIP + v.flip];
-        let c = t.p_tf[v.flip * N_TWIST + v.twist];
+        let a = at!(t.p_ts, v.slice * N_TWIST + v.twist);
+        let b = at!(t.p_fs, v.slice * N_FLIP + v.flip);
+        let c = at!(t.p_tf, v.flip * N_TWIST + v.twist);
         core::cmp::max(a, core::cmp::max(b, c)) as usize
     }
 
@@ -690,9 +707,9 @@ impl<'a> Search<'a> {
         let v = &self.variants[vi];
         let (tw, fl, sl, cpc) = (v.twist, v.flip, v.slice, v.cpc);
         let t = self.t;
-        let ht = (t.m_ts[2 * (sl * N_TWIST + tw)] >> 18) as usize;
-        let hf = (t.m_fs[2 * (sl * N_FLIP + fl)] >> 18) as usize;
-        let hx = (t.m_tf[2 * (fl * N_TWIST + tw)] >> 18) as usize;
+        let ht = (at!(t.m_ts, 2 * (sl * N_TWIST + tw)) >> 18) as usize;
+        let hf = (at!(t.m_fs, 2 * (sl * N_FLIP + fl)) >> 18) as usize;
+        let hx = (at!(t.m_tf, 2 * (fl * N_TWIST + tw)) >> 18) as usize;
         if core::cmp::max(ht, core::cmp::max(hf, hx)) > d1 {
             return;
         }
@@ -725,7 +742,7 @@ pub extern "C" fn alloc(n: usize) -> *mut u8 {
 /// Builds every table. `moves`: 18 x 40 bytes (cp, co, ep, eo). `sym`: 16 x (2187 + 2048 + 495 + 495) u16.
 #[no_mangle]
 pub extern "C" fn init(moves: *const u8, sym: *const u16) {
-    let moves = unsafe { core::slice::from_raw_parts(moves, 18 * 40) };
+    let moves = unsafe { core::slice::from_raw_parts(moves, 18 * 40 + 18) };
     let sym = unsafe { core::slice::from_raw_parts(sym, 16 * (N_TWIST + N_FLIP + 2 * N_SLICE)) };
     let t = build(moves, sym);
     unsafe {
@@ -733,16 +750,20 @@ pub extern "C" fn init(moves: *const u8, sym: *const u16) {
     }
 }
 
-/// Solves one cube given as `n` variants in IO: each 20 bytes (twist u16, flip u16, slice u16, cpc u16, ep[12]).
-/// Searches until `budget` nodes are spent (or the phase-1 length passes the bound), starting at `start_bound`.
-/// Writes [variant, length, moves...] to IO and returns the length (255 when nothing was found).
+/// Solves one cube given as `n` variants in IO: each 32 bytes (twist u16, flip u16, slice u16, cpc u16, ep[12], and
+/// the other two frames' coordinates, which this search does not use).
+/// Accepts only solutions of at most `start_bound` moves. The search resumes at phase-1 length `start_d1`, variant
+/// `start_vi` (pass 1, 0 for a fresh search) and runs until `budget` nodes are spent or every level up to the bound
+/// is done. Writes [variant, length, moves...] to IO, the work done at IO[64..72] and where to resume at
+/// IO[72] (phase-1 length) and IO[73] (variant), IO[74] = 1 when the search finished (nothing left to look at).
+/// Returns the length found (255 when nothing was found).
 #[no_mangle]
-pub extern "C" fn solve(n: usize, budget: f64, start_bound: usize, max_d1: usize, flags: u32) -> u32 {
+pub extern "C" fn solve(n: usize, budget: f64, start_bound: usize, max_d1: usize, flags: u32, start_d1: usize, start_vi: usize) -> u32 {
     let t: &Tables = unsafe { (*core::ptr::addr_of!(TABLES)).as_ref().unwrap() };
     let io = unsafe { &mut *core::ptr::addr_of_mut!(IO) };
     let mut variants: Vec<Variant> = Vec::with_capacity(n);
     for i in 0..n {
-        let b = &io[i * 20..i * 20 + 20];
+        let b = &io[i * 32..i * 32 + 32];
         let u = |k: usize| (b[k] as usize) | ((b[k + 1] as usize) << 8);
         let mut ep = [0u8; 12];
         ep.copy_from_slice(&b[8..20]);
@@ -764,32 +785,39 @@ pub extern "C" fn solve(n: usize, budget: f64, start_bound: usize, max_d1: usize
         flags,
     };
     let lbs: Vec<usize> = variants.iter().map(|v| s.lower_bound(v)).collect();
-    let total_limit = s.limit;
-    let mut d1 = 1;
-    while d1 <= max_d1 && s.work < total_limit && d1 <= s.bound {
-        // each variant still to search at this level gets an equal share of what is left (flag 32: no shares)
-        let todo: Vec<usize> = (0..n).filter(|&i| d1 >= lbs[i]).collect();
-        for (k, &i) in todo.iter().enumerate() {
-            if s.work >= total_limit {
-                break;
-            }
-            if flags & 32 == 0 {
-                let left = total_limit - s.work;
-                s.limit = s.work + left / (todo.len() - k) as u64;
-            }
-            s.level(i, d1);
+    let (mut d1, mut vi) = (start_d1.max(1), start_vi);
+    let mut finished = false;
+    loop {
+        if d1 > max_d1 || d1 > s.bound {
+            finished = true;
+            break;
         }
-        s.limit = total_limit;
-        d1 += 1;
+        if vi >= n {
+            d1 += 1;
+            vi = 0;
+            continue;
+        }
+        if s.work >= s.limit {
+            break;
+        }
+        if d1 >= lbs[vi] {
+            s.level(vi, d1);
+            if s.work > s.limit {
+                break; // interrupted: this (level, variant) is searched again on resume
+            }
+        }
+        vi += 1;
     }
     let len = if s.best_variant < 0 { 255 } else { s.best.len() as u32 };
-    io[0] = s.best_variant as u8;
+    io[0] = if s.best_variant < 0 { 0 } else { s.best_variant as u8 };
     io[1] = len as u8;
     for (i, &m) in s.best.iter().enumerate() {
         io[2 + i] = m;
     }
-    // report the work done (u64 little-endian) after the moves
     let w = s.work.to_le_bytes();
     io[64..72].copy_from_slice(&w);
+    io[72] = d1 as u8;
+    io[73] = vi as u8;
+    io[74] = finished as u8;
     len
 }

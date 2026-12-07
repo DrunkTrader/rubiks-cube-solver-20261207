@@ -353,6 +353,13 @@ export function makeVariants(colors) {
       });
     }
   }
+  // the same cube in the two other frames (rotated once and twice more), for pruning by all three axes
+  for (const v of out) {
+    v.ax = [1, 2].map((k) => {
+      const o = out.find((w) => w.times === (v.times + k) % 3 && w.inv === v.inv);
+      return [o.twist, o.flip, o.slice];
+    });
+  }
   return out;
 }
 
